@@ -20,6 +20,8 @@ function invalidateForTable(table: string): void {
     void queryClient.invalidateQueries({ queryKey: ['dashboard-v2'] });
     void queryClient.invalidateQueries({ queryKey: ['otd-summary'] });
     void queryClient.invalidateQueries({ queryKey: ['orders-status'] });
+    void queryClient.invalidateQueries({ queryKey: ['knitting-running'] });
+    void queryClient.invalidateQueries({ queryKey: ['knitting-pmc'] });
     void queryClient.invalidateQueries({ queryKey: ['inventory'] });
     void queryClient.invalidateQueries({ queryKey: ['yarn-allocations'] });
     void queryClient.invalidateQueries({ queryKey: ['kpis'] });
@@ -28,6 +30,8 @@ function invalidateForTable(table: string): void {
   if (table === 'textile_close_pmc') {
     void queryClient.invalidateQueries({ queryKey: ['dashboard-v2'] });
     void queryClient.invalidateQueries({ queryKey: ['orders-status'] });
+    void queryClient.invalidateQueries({ queryKey: ['knitting-running'] });
+    void queryClient.invalidateQueries({ queryKey: ['knitting-pmc'] });
     void queryClient.invalidateQueries({ queryKey: ['inventory'] });
     void queryClient.invalidateQueries({ queryKey: ['yarn-allocations'] });
   }

@@ -33,7 +33,13 @@ import {
 } from '../../../shared/productionLedgerSchema.ts';
 import { useAuth } from '../../hooks/useAuth.tsx';
 import { useTableColumns } from '../../hooks/useTableColumns.ts';
-import { apiFetch, SYNC_ALL_EVENT, type SyncEventDetail } from '../../lib/api.ts';
+import {
+  apiFetch,
+  getRamCacheState,
+  queryClient,
+  SYNC_ALL_EVENT,
+  type SyncEventDetail,
+} from '../../lib/api.ts';
 import { ProductionExcelImportModal } from './ProductionExcelImportModal.tsx';
 import { ProductionRecordModal } from './ProductionRecordModal.tsx';
 import { TableColumnCustomizer } from './TableColumnCustomizer.tsx';
@@ -73,8 +79,21 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(200);
 
-  const [data, setData] = useState<ProductionLedgerListResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialQueryKey = useMemo(() => {
+    const params = new URLSearchParams();
+    const u = initialUnit && initialUnit.trim() ? initialUnit.trim() : 'all';
+    if (u && u !== 'all') params.set('unit', u);
+    params.set('page', '1');
+    params.set('pageSize', '200');
+    return params.toString();
+  }, [initialUnit]);
+
+  const [data, setData] = useState<ProductionLedgerListResponse | null>(
+    () => getRamCacheState<ProductionLedgerListResponse>(['production-ledger', initialQueryKey]).data ?? null
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => getRamCacheState<ProductionLedgerListResponse>(['production-ledger', initialQueryKey]).data === undefined
+  );
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [exporting, setExporting] = useState<boolean>(false);
 
@@ -130,30 +149,47 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
     return params.toString();
   }, [filterUnit, filterYear, filterFromDate, filterToDate, page, pageSize]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const res = await apiFetch<ProductionLedgerListResponse>(
-        `/api/production-ledger?${queryString}`
-      );
-      setData(res);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load production ledger.');
-    } finally {
-      setLoading(false);
-    }
-  }, [queryString]);
+  const loadData = useCallback(
+    async (force = false) => {
+      const cacheKey = ['production-ledger', queryString] as const;
+      const cached = getRamCacheState<ProductionLedgerListResponse>(cacheKey);
+
+      if (cached.data !== undefined && !force) {
+        setData(cached.data);
+        setLoading(false);
+        if (cached.isFresh) return;
+      } else if (cached.data === undefined) {
+        setLoading(true);
+      }
+
+      setErrorMsg('');
+      try {
+        const res = await apiFetch<ProductionLedgerListResponse>(
+          `/api/production-ledger?${queryString}`,
+          { useEtag: !force }
+        );
+        queryClient.setQueryData(cacheKey, res);
+        setData(res);
+      } catch (err) {
+        if (cached.data === undefined) {
+          setErrorMsg(err instanceof Error ? err.message : 'Unable to load production ledger.');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [queryString]
+  );
 
   useEffect(() => {
-    void loadData();
+    void loadData(false);
   }, [loadData]);
 
   useEffect(() => {
     const onSync = (event: Event) => {
       const detail = (event as CustomEvent<SyncEventDetail>).detail;
       if (detail?.force || detail?.tables?.includes('production_ledger')) {
-        void loadData();
+        void loadData(Boolean(detail?.force));
       }
     };
     window.addEventListener(SYNC_ALL_EVENT, onSync);
@@ -253,7 +289,7 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
       });
       showToast('success', `Deleted ${deleteTarget.floor} record (${deleteTarget.date}).`);
       setDeleteTarget(null);
-      await loadData();
+      await loadData(true);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Delete failed.');
     } finally {
@@ -403,7 +439,7 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void loadData()}
+            onClick={() => void loadData(true)}
             disabled={loading}
             className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
             title="Refresh"
@@ -820,7 +856,7 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
               ? `Updated ${rec.floor} record (${rec.date}).`
               : `Added ${rec.floor} record (${rec.date}).`
           );
-          void loadData();
+          void loadData(true);
         }}
       />
 
@@ -835,7 +871,7 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
             if (replaced && replaced > 0) parts.push(`${replaced} replaced`);
             if (skippedDuplicates > 0) parts.push(`${skippedDuplicates} duplicates skipped`);
             showToast('success', `Excel import complete: ${parts.join(', ')}.`);
-            void loadData();
+            void loadData(true);
           }}
         />
       )}

@@ -1,9 +1,18 @@
 import { useEffect } from 'react';
+import type {
+  GreyFabricPayload,
+  GreyYarnPayload,
+} from '../../shared/inventoryEngine.ts';
+import type {
+  PmcPayload,
+  RunningOrdersPayload,
+} from '../../shared/knittingStatusEngine.ts';
+import type { ProductionLedgerListResponse } from '../../shared/productionLedgerSchema.ts';
 import type { DashboardV2Payload, OtdSummaryPayload } from '../../shared/types.ts';
-import { apiFetch, queryClient } from '../lib/api.ts';
+import { apiFetch, DEFAULT_STALE_MS, queryClient } from '../lib/api.ts';
 
-const PREWARM_STALE_MS = 5 * 60 * 1000;
-const INITIAL_DELAY_MS = 2500;
+const INITIAL_DELAY_MS = 1000;
+const STEP_GAP_MS = 180;
 
 interface PrewarmTask {
   tabId: string;
@@ -17,17 +26,17 @@ function scheduleIdle(cb: () => void): () => void {
     cancelIdleCallback?: (id: number) => void;
   };
   if (typeof win.requestIdleCallback === 'function') {
-    const id = win.requestIdleCallback(cb, { timeout: 2000 });
+    const id = win.requestIdleCallback(cb, { timeout: 1500 });
     return () => win.cancelIdleCallback?.(id);
   }
-  const id = window.setTimeout(cb, 300);
+  const id = window.setTimeout(cb, 200);
   return () => window.clearTimeout(id);
 }
 
 /**
- * Gentle, RAM-only background pre-warmer for lightweight summary endpoints.
- * Strictly scoped to tabs the user can access and skips heavy modules like
- * 21k-row Yarn Allocations to protect Supabase egress and UI responsiveness.
+ * Gentle, RAM-only background pre-warmer for core daily modules.
+ * Strictly scoped to tabs the user can access and skips heavy 21k-row
+ * Yarn Allocations to protect Supabase egress and UI responsiveness.
  */
 export function useBackgroundPrewarm(
   enabled: boolean,
@@ -49,12 +58,64 @@ export function useBackgroundPrewarm(
           }),
       },
       {
+        tabId: 'production_ledger',
+        queryKey: ['production-ledger', 'page=1&pageSize=200'],
+        run: () =>
+          apiFetch<ProductionLedgerListResponse>('/api/production-ledger?page=1&pageSize=200', {
+            useEtag: true,
+          }),
+      },
+      {
+        tabId: 'knitting_orders',
+        queryKey: ['knitting-running', 'page=1&pageSize=25'],
+        run: () =>
+          apiFetch<RunningOrdersPayload>('/api/knitting-status/running-orders?page=1&pageSize=25', {
+            useEtag: true,
+          }),
+      },
+      {
+        tabId: 'textile_close_pmc',
+        queryKey: ['knitting-pmc', 'page=1&pageSize=25'],
+        run: () =>
+          apiFetch<PmcPayload>('/api/knitting-status/pmc?page=1&pageSize=25', {
+            useEtag: true,
+          }),
+      },
+      {
+        tabId: 'grey_stock_summary',
+        queryKey: ['inventory', 'fabric', 'sortField=stock&sortDir=desc&page=1&pageSize=50'],
+        run: () =>
+          apiFetch<GreyFabricPayload>(
+            '/api/inventory/grey-fabric?sortField=stock&sortDir=desc&page=1&pageSize=50',
+            { useEtag: true }
+          ),
+      },
+      {
+        tabId: 'grey_yarn_stock',
+        queryKey: ['inventory', 'yarn', 'sortField=stock&sortDir=desc&page=1&pageSize=50'],
+        run: () =>
+          apiFetch<GreyYarnPayload>(
+            '/api/inventory/grey-yarn?sortField=stock&sortDir=desc&page=1&pageSize=50',
+            { useEtag: true }
+          ),
+      },
+      {
         tabId: 'order_plans',
         queryKey: ['otd-summary', 'team_leader', ''],
         run: () =>
           apiFetch<OtdSummaryPayload>('/api/otd/summary?groupBy=team_leader', {
             useEtag: true,
           }),
+      },
+      {
+        tabId: 'factory_units',
+        queryKey: ['admin-hub', 'units'],
+        run: () => apiFetch<unknown>('/api/admin/hub/units', { useEtag: true }),
+      },
+      {
+        tabId: 'buyers',
+        queryKey: ['admin-hub', 'buyers'],
+        run: () => apiFetch<unknown>('/api/admin/hub/buyers', { useEtag: true }),
       },
       {
         tabId: 'reports',
@@ -81,14 +142,13 @@ export function useBackgroundPrewarm(
           await queryClient.prefetchQuery({
             queryKey: task.queryKey,
             queryFn: task.run,
-            staleTime: PREWARM_STALE_MS,
+            staleTime: DEFAULT_STALE_MS,
           });
         } catch {
-          // Ignore background prefetch errors; active view will handle retries/errors.
+          // Ignore background prefetch errors; active view handles retries/errors.
         }
 
-        // Small breathing room between sequential idle requests
-        await new Promise((r) => window.setTimeout(r, 400));
+        await new Promise((r) => window.setTimeout(r, STEP_GAP_MS));
       }
     };
 

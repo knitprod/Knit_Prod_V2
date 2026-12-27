@@ -20,7 +20,13 @@ import type {
   InventorySubTab,
 } from '../../../shared/inventoryEngine.ts';
 import { useAuth } from '../../hooks/useAuth.tsx';
-import { apiFetch, SYNC_ALL_EVENT, type SyncEventDetail } from '../../lib/api.ts';
+import {
+  apiFetch,
+  getRamCacheState,
+  queryClient,
+  SYNC_ALL_EVENT,
+  type SyncEventDetail,
+} from '../../lib/api.ts';
 import { GreyFabricDetailsModal } from './GreyFabricDetailsModal.tsx';
 import { GreyFabricSnippingModal } from './GreyFabricSnippingModal.tsx';
 import { GreyFabricStockPanel } from './GreyFabricStockPanel.tsx';
@@ -165,7 +171,19 @@ export default function InventoryView({
   const [fabricOrderInput, setFabricOrderInput] = useState('');
   const [fabricPage, setFabricPage] = useState(1);
   const [fabricPageSize, setFabricPageSize] = useState(50);
-  const [fabricPayload, setFabricPayload] = useState<GreyFabricPayload | null>(null);
+  const [fabricPayload, setFabricPayload] = useState<GreyFabricPayload | null>(
+    () =>
+      getRamCacheState<GreyFabricPayload>([
+        'inventory',
+        'fabric',
+        buildFabricQuery(
+          { ...DEFAULT_FABRIC_FILTERS, search: initialSearch ?? '' },
+          1,
+          50,
+          false
+        ),
+      ]).data ?? null
+  );
   const [fabricLoading, setFabricLoading] = useState(false);
   const [fabricError, setFabricError] = useState('');
 
@@ -178,7 +196,14 @@ export default function InventoryView({
   const [yarnOrderInput, setYarnOrderInput] = useState('');
   const [yarnPage, setYarnPage] = useState(1);
   const [yarnPageSize, setYarnPageSize] = useState(50);
-  const [yarnPayload, setYarnPayload] = useState<GreyYarnPayload | null>(null);
+  const [yarnPayload, setYarnPayload] = useState<GreyYarnPayload | null>(
+    () =>
+      getRamCacheState<GreyYarnPayload>([
+        'inventory',
+        'yarn',
+        buildYarnQuery({ ...DEFAULT_YARN_FILTERS, search: initialSearch ?? '' }, 1, 50, false),
+      ]).data ?? null
+  );
   const [yarnLoading, setYarnLoading] = useState(false);
   const [yarnError, setYarnError] = useState('');
 
@@ -256,16 +281,32 @@ export default function InventoryView({
   const loadFabric = useCallback(
     async (force = false) => {
       if (!canViewFabric) return;
-      setFabricLoading(true);
+      const baseQs = buildFabricQuery(fabricFilters, fabricPage, fabricPageSize, false);
+      const cacheKey = ['inventory', 'fabric', baseQs] as const;
+      const cached = getRamCacheState<GreyFabricPayload>(cacheKey);
+
+      if (!force && cached.data !== undefined) {
+        setFabricPayload(cached.data);
+        setFabricLoading(false);
+        if (cached.isFresh) return;
+      } else if (cached.data === undefined) {
+        setFabricLoading(true);
+      }
+
       setFabricError('');
       try {
-        const qs = buildFabricQuery(fabricFilters, fabricPage, fabricPageSize, force);
+        const qs = force
+          ? buildFabricQuery(fabricFilters, fabricPage, fabricPageSize, true)
+          : baseQs;
         const data = await apiFetch<GreyFabricPayload>(`/api/inventory/grey-fabric?${qs}`, {
           useEtag: !force,
         });
+        queryClient.setQueryData(cacheKey, data);
         setFabricPayload(data);
       } catch (err) {
-        setFabricError(err instanceof Error ? err.message : 'Unable to load Grey Fabric Stock.');
+        if (cached.data === undefined) {
+          setFabricError(err instanceof Error ? err.message : 'Unable to load Grey Fabric Stock.');
+        }
       } finally {
         setFabricLoading(false);
       }
@@ -276,16 +317,30 @@ export default function InventoryView({
   const loadYarn = useCallback(
     async (force = false) => {
       if (!canViewYarn) return;
-      setYarnLoading(true);
+      const baseQs = buildYarnQuery(yarnFilters, yarnPage, yarnPageSize, false);
+      const cacheKey = ['inventory', 'yarn', baseQs] as const;
+      const cached = getRamCacheState<GreyYarnPayload>(cacheKey);
+
+      if (!force && cached.data !== undefined) {
+        setYarnPayload(cached.data);
+        setYarnLoading(false);
+        if (cached.isFresh) return;
+      } else if (cached.data === undefined) {
+        setYarnLoading(true);
+      }
+
       setYarnError('');
       try {
-        const qs = buildYarnQuery(yarnFilters, yarnPage, yarnPageSize, force);
+        const qs = force ? buildYarnQuery(yarnFilters, yarnPage, yarnPageSize, true) : baseQs;
         const data = await apiFetch<GreyYarnPayload>(`/api/inventory/grey-yarn?${qs}`, {
           useEtag: !force,
         });
+        queryClient.setQueryData(cacheKey, data);
         setYarnPayload(data);
       } catch (err) {
-        setYarnError(err instanceof Error ? err.message : 'Unable to load Grey Yarn Stock.');
+        if (cached.data === undefined) {
+          setYarnError(err instanceof Error ? err.message : 'Unable to load Grey Yarn Stock.');
+        }
       } finally {
         setYarnLoading(false);
       }

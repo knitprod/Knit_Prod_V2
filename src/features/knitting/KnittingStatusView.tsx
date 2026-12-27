@@ -18,7 +18,13 @@ import type {
   RunningOrdersPayload,
 } from '../../../shared/knittingStatusEngine.ts';
 import { useAuth } from '../../hooks/useAuth.tsx';
-import { apiFetch, SYNC_ALL_EVENT, type SyncEventDetail } from '../../lib/api.ts';
+import {
+  apiFetch,
+  getRamCacheState,
+  queryClient,
+  SYNC_ALL_EVENT,
+  type SyncEventDetail,
+} from '../../lib/api.ts';
 import { KnittingExcelImportModal } from './KnittingExcelImportModal.tsx';
 import { KnittingOrderDetailsModal } from './KnittingOrderDetailsModal.tsx';
 import { KnittingOrderFormModal } from './KnittingOrderFormModal.tsx';
@@ -137,7 +143,18 @@ export default function KnittingStatusView({
   const [runSearchInput, setRunSearchInput] = useState(initialSearch ?? '');
   const [runPage, setRunPage] = useState(1);
   const [runPageSize, setRunPageSize] = useState(25);
-  const [runPayload, setRunPayload] = useState<RunningOrdersPayload | null>(null);
+  const [runPayload, setRunPayload] = useState<RunningOrdersPayload | null>(
+    () =>
+      getRamCacheState<RunningOrdersPayload>([
+        'knitting-running',
+        buildRunningQuery(
+          { ...DEFAULT_RUNNING_FILTERS, search: initialSearch ?? '' },
+          1,
+          25,
+          false
+        ),
+      ]).data ?? null
+  );
   const [runLoading, setRunLoading] = useState(false);
   const [runError, setRunError] = useState('');
 
@@ -149,7 +166,13 @@ export default function KnittingStatusView({
   const [pmcSearchInput, setPmcSearchInput] = useState(initialSearch ?? '');
   const [pmcPage, setPmcPage] = useState(1);
   const [pmcPageSize, setPmcPageSize] = useState(25);
-  const [pmcPayload, setPmcPayload] = useState<PmcPayload | null>(null);
+  const [pmcPayload, setPmcPayload] = useState<PmcPayload | null>(
+    () =>
+      getRamCacheState<PmcPayload>([
+        'knitting-pmc',
+        buildPmcQuery({ ...DEFAULT_PMC_FILTERS, search: initialSearch ?? '' }, 1, 25, false),
+      ]).data ?? null
+  );
   const [pmcLoading, setPmcLoading] = useState(false);
   const [pmcError, setPmcError] = useState('');
 
@@ -198,20 +221,37 @@ export default function KnittingStatusView({
   const fetchRunning = useCallback(
     async (forceRefresh = false) => {
       if (!canViewRunning) return;
-      if (forceRefresh) setSyncing(true);
-      else setRunLoading(true);
+      const baseQs = buildRunningQuery(runFilters, runPage, runPageSize, false);
+      const cacheKey = ['knitting-running', baseQs] as const;
+      const cached = getRamCacheState<RunningOrdersPayload>(cacheKey);
+
+      if (!forceRefresh && cached.data !== undefined) {
+        setRunPayload(cached.data);
+        setRunLoading(false);
+        if (cached.isFresh) return;
+      } else if (forceRefresh) {
+        setSyncing(true);
+      } else {
+        setRunLoading(true);
+      }
+
       setRunError('');
       try {
-        const qs = buildRunningQuery(runFilters, runPage, runPageSize, forceRefresh);
+        const qs = forceRefresh
+          ? buildRunningQuery(runFilters, runPage, runPageSize, true)
+          : baseQs;
         const data = await apiFetch<RunningOrdersPayload>(
           `/api/knitting-status/running-orders?${qs}`,
           { useEtag: !forceRefresh }
         );
+        queryClient.setQueryData(cacheKey, data);
         setRunPayload(data);
         if (forceRefresh) showToast('success', 'Running Orders synced from cloud.');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to load Running Orders.';
-        setRunError(msg);
+        if (cached.data === undefined) {
+          const msg = err instanceof Error ? err.message : 'Unable to load Running Orders.';
+          setRunError(msg);
+        }
       } finally {
         setRunLoading(false);
         setSyncing(false);
@@ -223,20 +263,37 @@ export default function KnittingStatusView({
   const fetchPmc = useCallback(
     async (forceRefresh = false) => {
       if (!canViewPmc) return;
-      if (forceRefresh) setSyncing(true);
-      else setPmcLoading(true);
+      const baseQs = buildPmcQuery(pmcFilters, pmcPage, pmcPageSize, false);
+      const cacheKey = ['knitting-pmc', baseQs] as const;
+      const cached = getRamCacheState<PmcPayload>(cacheKey);
+
+      if (!forceRefresh && cached.data !== undefined) {
+        setPmcPayload(cached.data);
+        setPmcLoading(false);
+        if (cached.isFresh) return;
+      } else if (forceRefresh) {
+        setSyncing(true);
+      } else {
+        setPmcLoading(true);
+      }
+
       setPmcError('');
       try {
-        const qs = buildPmcQuery(pmcFilters, pmcPage, pmcPageSize, forceRefresh);
+        const qs = forceRefresh
+          ? buildPmcQuery(pmcFilters, pmcPage, pmcPageSize, true)
+          : baseQs;
         const data = await apiFetch<PmcPayload>(
           `/api/knitting-status/pmc?${qs}`,
           { useEtag: !forceRefresh }
         );
+        queryClient.setQueryData(cacheKey, data);
         setPmcPayload(data);
         if (forceRefresh) showToast('success', 'Textile Close By PMC synced from cloud.');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to load Textile Close By PMC.';
-        setPmcError(msg);
+        if (cached.data === undefined) {
+          const msg = err instanceof Error ? err.message : 'Unable to load Textile Close By PMC.';
+          setPmcError(msg);
+        }
       } finally {
         setPmcLoading(false);
         setSyncing(false);

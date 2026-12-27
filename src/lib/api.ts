@@ -25,6 +25,22 @@ export function emitSyncEvent(detail: SyncEventDetail): void {
   window.dispatchEvent(new CustomEvent<SyncEventDetail>(SYNC_ALL_EVENT, { detail }));
 }
 
+export const DEFAULT_STALE_MS = 5 * 60 * 1000;
+
+export function getRamCacheState<T>(
+  queryKey: readonly unknown[],
+  maxAgeMs = DEFAULT_STALE_MS
+): { data: T | undefined; isFresh: boolean } {
+  const data = queryClient.getQueryData<T>(queryKey);
+  const state = queryClient.getQueryState(queryKey);
+  const isFresh =
+    data !== undefined &&
+    state !== undefined &&
+    !state.isInvalidated &&
+    Date.now() - state.dataUpdatedAt < maxAgeMs;
+  return { data, isFresh };
+}
+
 export function clearEtagCache(): void {
   etagCache.clear();
 }
