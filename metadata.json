@@ -1,0 +1,6 @@
+{
+  "name": "Epyllion Knitex ERP",
+  "description": "Zero-exposure knitting production ERP connected server-side to existing Supabase tables with signed sessions, RBAC, delta sync, virtualized tables, and Raihan analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,239 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --surface-canvas: #f4f6f9;
+    --surface-panel: #ffffff;
+    --surface-subtle: #edf1f6;
+    --border-hairline: #dde3ec;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent-navy: #1e3a8a;
+    --accent-blue: #1d4ed8;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --surface-canvas: #080c14;
+    --surface-panel: #0f1623;
+    --surface-subtle: #151f30;
+    --border-hairline: #1f2d42;
+    --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #8b9bb4;
+    --accent-navy: #3b82f6;
+    --accent-blue: #60a5fa;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes portal-ambient-drift {
+  0%,
+  100% {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+@keyframes portal-emblem-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+@keyframes portal-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes portal-shimmer {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  }
+  100% {
+    transform: translate3d(240%, 0, 0) skewX(-18deg);
+  }
+}
+
+@keyframes portal-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20%,
+  60% {
+    transform: translate3d(-5px, 0, 0);
+  }
+  40%,
+  80% {
+    transform: translate3d(5px, 0, 0);
+  }
+}
+
+@keyframes portal-grid-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.portal-ambient {
+  animation: portal-ambient-drift 16s ease-in-out infinite;
+}
+
+.portal-ambient-delayed {
+  animation: portal-ambient-drift 20s ease-in-out infinite reverse;
+}
+
+.portal-emblem-float {
+  animation: portal-emblem-float 5.5s ease-in-out infinite;
+}
+
+.portal-enter {
+  animation: portal-fade-up 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.portal-enter-1 {
+  animation: portal-fade-up 520ms cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+}
+
+.portal-enter-2 {
+  animation: portal-fade-up 520ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+}
+
+.portal-enter-3 {
+  animation: portal-fade-up 520ms cubic-bezier(0.16, 1, 0.3, 1) 210ms both;
+}
+
+.portal-enter-4 {
+  animation: portal-fade-up 520ms cubic-bezier(0.16, 1, 0.3, 1) 280ms both;
+}
+
+.portal-shake {
+  animation: portal-shake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.portal-grid-bg {
+  animation: portal-grid-pulse 10s ease-in-out infinite;
+}
+
+.portal-cta-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.24),
+    transparent
+  );
+  transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+}
+
+.portal-cta-shimmer:hover::after {
+  animation: portal-shimmer 850ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes portal-stream-bar {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+.portal-stream-runner {
+  animation: portal-stream-bar 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.28);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.48);
+}
