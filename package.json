@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && npm run build:api",
-    "build:api": "esbuild server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
+    "build": "vite build",
+    "build:vercel": "node scripts/build-vercel.mjs",
     "preview": "vite preview",
     "start": "node server.ts",
-    "clean": "rm -rf dist server.js api/index.js",
+    "clean": "rm -rf dist server.js .vercel/output",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
