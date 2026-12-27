@@ -381,11 +381,13 @@ export interface RaihanChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
-  modelTier?: 'fast' | 'reasoning';
+  modelTier?: 'deterministic' | 'fast' | 'reasoning';
+  handled?: boolean;
   toolStatuses?: string[];
   cards?: RaihanToolCard[];
   sources?: string[];
   followUps?: string[];
+  smartPayload?: import('./raihanSmartEngine.ts').RaihanSmartResponsePayload;
   error?: string;
   createdAt: string;
 }

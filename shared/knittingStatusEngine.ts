@@ -630,7 +630,7 @@ export function normalizeKnittingItem(
   const fabType = cleanStr(raw.fabType ?? raw.fab_type ?? raw.fabrication) || '—';
   const fgsm = cleanStr(raw.fgsm) || '—';
   const fWidth = cleanStr(raw.fWidth ?? raw.f_width) || '—';
-  const yarnCount = cleanStr(raw.yarnCount ?? raw.yarn_count) || '—';
+  const yarnCount = cleanStr(raw.yarnCount ?? raw.yarn_count ?? raw.actualCount ?? raw.actual_count) || '—';
   const gaugeDia = cleanStr(raw.gaugeDia ?? raw.gauge_dia) || '—';
 
   const reqQty = safeNum(raw.reqQty ?? raw.req_qty);
@@ -655,16 +655,42 @@ export function normalizeKnittingItem(
     planIndex?.byOrderFallback.get(oKey);
 
   const pmcStart = normalizeKnittingDate(
-    raw.pmcKnitStartDate ?? raw.pmc_knit_start_date ?? plan?.knit_start
+    raw.pmcKnitStartDate ??
+      raw.pmc_knit_start_date ??
+      raw.pmc_knit_start ??
+      raw.pmc_k_start ??
+      raw.pmcKStart ??
+      plan?.knit_start
   );
   const actStart = normalizeKnittingDate(
-    raw.actualKnitStartDate ?? raw.actual_knit_start_date ?? raw.knitStartDate ?? raw.knit_start_date
+    raw.actualKnitStartDate ??
+      raw.actual_knit_start_date ??
+      raw.actual_knit_start ??
+      raw.a_knit_start ??
+      raw.aKnitStart ??
+      raw.knitStartDate ??
+      raw.knit_start_date
   );
   const pmcEnd = normalizeKnittingDate(
-    raw.pmcKnitEndDate ?? raw.pmc_knit_end_date ?? plan?.knit_end
+    raw.pmcKnitEndDate ??
+      raw.pmc_knit_end_date ??
+      raw.pmc_knit_end ??
+      raw.pmc_k_end ??
+      raw.pmcKEnd ??
+      plan?.knit_end
   );
   const actEnd = normalizeKnittingDate(
-    raw.actualKnitEndDate ?? raw.actual_knit_end_date ?? raw.knitEndDate ?? raw.knit_end_date
+    raw.actualKnitEndDate ??
+      raw.actual_knit_end_date ??
+      raw.actual_knit_end ??
+      raw.lastKnitDate ??
+      raw.last_knit_date ??
+      raw.lastKnit ??
+      raw.last_knit ??
+      raw.lastProductionDate ??
+      raw.last_production_date ??
+      raw.knitEndDate ??
+      raw.knit_end_date
   );
 
   const condition = calculateKnittingCondition(greyQty, knitBalance);
@@ -770,11 +796,13 @@ export function aggregateRunningOrder(params: {
   );
 
   const activeItems = sortedItems.filter((it) => it.production > 0 || it.hold > 0);
+  const actStartPool = activeItems.some((it) => it.actualKnitStartIso) ? activeItems : sortedItems;
+  const actEndPool = activeItems.some((it) => it.actualKnitEndIso) ? activeItems : sortedItems;
   const actStartMin = minDatePair(
-    activeItems.map((it) => ({ iso: it.actualKnitStartIso, display: it.actualKnitStartDate }))
+    actStartPool.map((it) => ({ iso: it.actualKnitStartIso, display: it.actualKnitStartDate }))
   );
   const actEndMax = maxDatePair(
-    activeItems.map((it) => ({ iso: it.actualKnitEndIso, display: it.actualKnitEndDate }))
+    actEndPool.map((it) => ({ iso: it.actualKnitEndIso, display: it.actualKnitEndDate }))
   );
 
   const fbStart = normalizeKnittingDate(params.fallbackStartDate);
@@ -1357,12 +1385,12 @@ export function buildRunningOrdersImportPlan(
         fabType: getHeaderVal(r, ['fab_type', 'Fab. Type', 'Fab Type', 'Fabrication', 'Fabric Type']),
         fgsm: getHeaderVal(r, ['fgsm', 'FGSM', 'GSM']),
         fWidth: getHeaderVal(r, ['f_width', 'F. Width', 'F Width', 'Width']),
-        yarnCount: getHeaderVal(r, ['yarn_count', 'Yarn Count']),
+        yarnCount: getHeaderVal(r, ['yarn_count', 'Yarn Count', 'ActualCount', 'Actual Count']),
         gaugeDia: getHeaderVal(r, ['gauge_dia', 'Gauge & Dia', 'Gauge Dia']),
-        pmcKnitStartDate: getHeaderVal(r, ['pmc_knit_start', 'PMC Knit Start', 'Knit Start Plan']),
-        actualKnitStartDate: getHeaderVal(r, ['actual_knit_start', 'Actual Knit Start', 'Knit Start', 'knit_start_date']),
-        pmcKnitEndDate: getHeaderVal(r, ['pmc_knit_end', 'PMC Knit End', 'Knit End Plan']),
-        actualKnitEndDate: getHeaderVal(r, ['actual_knit_end', 'Actual Knit End', 'Knit End', 'knit_end_date']),
+        pmcKnitStartDate: getHeaderVal(r, ['pmc_knit_start', 'PMC Knit Start', 'Knit Start Plan', 'PMC K-START', 'PMC K-Start', 'PMC Start', 'PMC Start Date', 'pmc_k_start']),
+        actualKnitStartDate: getHeaderVal(r, ['actual_knit_start', 'Actual Knit Start', 'A. Knit Start', 'A. Knit Star', 'A Knit Start', 'Actual Start', 'Actual Start Date', 'Knit Start', 'knit_start_date', 'a_knit_start']),
+        pmcKnitEndDate: getHeaderVal(r, ['pmc_knit_end', 'PMC Knit End', 'Knit End Plan', 'PMC K-END', 'PMC K-End', 'PMC End', 'PMC End Date', 'pmc_k_end']),
+        actualKnitEndDate: getHeaderVal(r, ['actual_knit_end', 'Actual Knit End', 'Last Knit', 'Last Knit Date', 'Last Production Date', 'Last Production', 'Last Prod Date', 'Actual End', 'Actual End Date', 'Knit End', 'knit_end_date', 'last_knit', 'last_knit_date']),
         startOtd: getHeaderVal(r, ['start_otd', 'Start OTD', 'knit_start_otd']),
         endOtd: getHeaderVal(r, ['end_otd', 'End OTD', 'knit_end_otd']),
         reqQty: getHeaderVal(r, ['req_qty', 'Req. Qty', 'Req. Qty (Kg)', 'Req QTY', 'Required QTY']),

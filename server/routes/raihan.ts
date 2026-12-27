@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { sanitizeRaihanOutput } from '../../shared/raihanSmartEngine.ts';
 import { RaihanAskSchema } from '../../shared/schemas.ts';
 import type { RaihanToolCard } from '../../shared/types.ts';
 import { requireAuth } from '../authMiddleware.ts';
 import { getGeminiClient, selectThinkingTier } from '../geminiClient.ts';
 import { runRaihanQuery } from '../raihanEngine.ts';
+import { runRaihanSmartQuery } from '../raihanSmartService.ts';
 import {
   RAIHAN_TOOL_DECLARATIONS,
   TOOL_STATUS_LABELS,
@@ -27,16 +29,33 @@ const RaihanChatSchema = z.object({
     .optional(),
 });
 
-const RAIHAN_SYSTEM_INSTRUCTION = `You are Raihan, the executive knitting production analyst for Epyllion Knitex Ltd.
+const RaihanSmartChatSchema = z.object({
+  message: z.string().trim().min(1).max(1000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        text: z.string().max(1600),
+      })
+    )
+    .max(10)
+    .optional(),
+  activeOrderNo: z.string().max(40).nullable().optional(),
+  activeTab: z.string().max(60).nullable().optional(),
+});
+
+const RAIHAN_SYSTEM_INSTRUCTION = `You are Raihan, the helpful, concise, data-exact internal ERP guide for Epyllion Knitex Ltd.
 Rules:
-1. ALWAYS ground every single number, date, percentage, machine count, and order detail in tool calls against live Supabase data. NEVER invent, guess, or estimate numbers without calling a tool.
-2. Enforce Epyllion domain rules:
-   - ESL-EXT-2: 18 machines, 4,200 Kg daily capacity, 233.33 Kg/MC average, official launch date 2026-11-01 (no missing-update penalties before 2026-11-01; legacy ESL-EXT-1 aliases to ESL-EXT-2).
-   - EKL has 29 total machines.
-3. For missing production updates, present concise Markdown formatted as: Unit — Missing Dates — Total Days.
-4. Keep responses crisp, executive-ready, scannable, with short bullet points and exact Kg / % values.
-5. Respect any RBAC access-denied message returned by tools — never bypass or speculate about restricted units or buyers.
-6. End with a brief line listing 2–3 helpful next questions the user might ask.`;
+1. Greet warmly ("Hey there! Raihan here!") when starting a conversation or answering open questions.
+2. Answer strictly from verified live Factory Database / Internal ERP Database records. NEVER invent, guess, or estimate missing numbers or orders.
+3. If no matching data exists, say clearly: "Looks like there isn't any data for that."
+4. Enforce Epyllion canonical factory unit rules:
+   - ESL-EXT-2 (renamed from ESL-EXT-1): 18 machines, 4,200 Kg/day capacity, 233.33 Kg/MC average, official production launch date 2026-11-01 (never count earlier dates as missing updates).
+   - EKL: normalized at 29 total machines.
+   - Sub-Contact: 153 MC fallback, reported separately from In-House units.
+5. NEVER mention internal database vendor names, cloud provider names, raw API URLs, environment variables, passwords, or hashes. Always say "Internal ERP Database" or "Factory Database".
+6. Respect RBAC access restrictions — never bypass or speculate about restricted units or buyers.
+7. Keep replies crisp, structured, and easy to scan.`;
 
 function sendSse(res: import('express').Response, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -84,10 +103,100 @@ raihanRouter.post('/raihan/ask', requireAuth, raihanLimiter, async (req, res) =>
     dateTo: parsed.data.dateTo,
     floor: parsed.data.floor,
   });
-  res.json(result);
+  res.json({
+    ...result,
+    summary: sanitizeRaihanOutput(result.summary),
+    findings: result.findings.map(sanitizeRaihanOutput),
+  });
 });
 
-// V2 Tool-Calling Streaming SSE Chat Route via @google/genai Interactions API
+// Deterministic-First Smart ERP Assistant Route (with sanitized Gemini fallback)
+raihanRouter.post('/chat/raihan', requireAuth, raihanLimiter, async (req, res) => {
+  const parsed = RaihanSmartChatSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid message.' });
+    return;
+  }
+
+  const user = req.sessionUser!;
+  const { message, history = [], activeOrderNo = null, activeTab = null } = parsed.data;
+
+  try {
+    const { payload, llmContext } = await runRaihanSmartQuery(user, message, {
+      history,
+      activeOrderNo,
+      activeTab,
+    });
+
+    if (payload.handled) {
+      res.json(payload);
+      return;
+    }
+
+    // Open-ended fallback to Gemini with compact sanitized ERP context + last 4 turns
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.json({
+        ...payload,
+        handled: false,
+        reply: sanitizeRaihanOutput(
+          "Hey there! Raihan here! I can run instant live reports for Missing Production Updates, Monthly Unit Summaries, Daily Floor Reports, 7-Day Trend Forecasts, Quality & Secondary Elements, Order Lookups, Yarn Allocation, Grey Fabric Stock, and Grey Yarn Stock. Try asking something like **\"Missing production updates last 30 days\"** or enter an **Order / EWO number**."
+        ),
+        sources: ['Internal ERP Database'],
+        followUps: [
+          'Missing production updates last 30 days',
+          'Monthly unit-by-unit production summary',
+          'Global Grey Yarn Stock summary',
+        ],
+        modelTier: 'deterministic',
+      });
+      return;
+    }
+
+    const last4 = history
+      .slice(-4)
+      .map((h) => `${h.role === 'user' ? 'User' : 'Raihan'}: ${sanitizeRaihanOutput(h.text).slice(0, 700)}`)
+      .join('\n');
+
+    const promptParts = [
+      llmContext ? `Verified Scoped ERP Context:\n${llmContext}` : '',
+      last4 ? `Recent Conversation:\n${last4}` : '',
+      `User Message: ${sanitizeRaihanOutput(message)}`,
+    ].filter(Boolean);
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: promptParts.join('\n\n'),
+      system_instruction: RAIHAN_SYSTEM_INSTRUCTION,
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || "Looks like there isn't any data for that.";
+    res.json({
+      ...payload,
+      handled: false,
+      reply: sanitizeRaihanOutput(rawText),
+      sources: ['Internal ERP Database'],
+      followUps: [
+        'Missing production updates last 30 days',
+        'Monthly unit-by-unit production summary',
+        '7-day trend & weighted momentum forecast',
+      ],
+      modelTier: 'fast',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to reach Raihan right now.';
+    const friendly = /API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)
+      ? 'Raihan AI language fallback is temporarily unavailable due to configuration.'
+      : /429|RESOURCE_EXHAUSTED/i.test(msg)
+      ? 'Raihan is busy right now. Please try again in a moment.'
+      : 'Unable to complete that ERP lookup right now. Please try again.';
+    res.status(500).json({ error: sanitizeRaihanOutput(friendly) });
+  }
+});
+
+// Legacy Tool-Calling Streaming SSE Chat Route via @google/genai Interactions API
 raihanRouter.post('/raihan/chat', requireAuth, raihanLimiter, async (req, res) => {
   const parsed = RaihanChatSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -155,7 +264,7 @@ raihanRouter.post('/raihan/chat', requireAuth, raihanLimiter, async (req, res) =
 
       if (functionCalls.length === 0) {
         // No more tools requested — stream the synthesized response cleanly
-        const text = interaction.output_text?.trim() || '';
+        const text = sanitizeRaihanOutput(interaction.output_text?.trim() || '');
         if (text) {
           const chunks = text.match(/[\s\S]{1,42}/g) ?? [text];
           for (const ch of chunks) {
@@ -211,7 +320,7 @@ raihanRouter.post('/raihan/chat', requireAuth, raihanLimiter, async (req, res) =
 
       for await (const event of stream) {
         if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-          sendSse(res, 'text_delta', { text: event.delta.text });
+          sendSse(res, 'text_delta', { text: sanitizeRaihanOutput(event.delta.text) });
         }
       }
     }

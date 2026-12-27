@@ -1157,17 +1157,17 @@ inventoryRouter.post(
       const yarnRequired = hasNumericValue(r.yarn_required)
         ? parseStockNumber(r.yarn_required)
         : bookingQty || 0;
-      const excessIssued = hasNumericValue(r.excess_issued)
-        ? parseStockNumber(r.excess_issued)
-        : totalIssued > yarnRequired && yarnRequired > 0
-        ? totalIssued - yarnRequired
-        : 0;
+      const excessIssued =
+        yarnRequired > 0 && totalIssued > yarnRequired
+          ? totalIssued - yarnRequired
+          : 0;
       const totalStockQty = hasNumericValue(r.total_stock_qty)
         ? parseStockNumber(r.total_stock_qty)
         : Math.max(0, totalReceived - totalIssued);
-      const issuedBalance = hasNumericValue(r.issued_balance)
-        ? parseStockNumber(r.issued_balance)
-        : Math.max(0, yarnRequired - totalIssued);
+      const issuedBalance =
+        yarnRequired > 0
+          ? Math.max(0, yarnRequired - totalIssued)
+          : 0;
 
       const full: Record<string, unknown> = {
         completion_date: cleanText(r.completion_date) || null,

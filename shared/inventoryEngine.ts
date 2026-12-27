@@ -1213,11 +1213,14 @@ export function buildGreyYarnGroups(
       : bookingQty || 0;
 
     const rawExcess = r.excess_issued ?? r.excessIssued;
-    const excessIssued = hasNumericValue(rawExcess)
-      ? parseStockNumber(rawExcess)
-      : totalIssued > yarnRequired && yarnRequired > 0
-      ? totalIssued - yarnRequired
-      : 0;
+    const excessIssued =
+      yarnRequired > 0
+        ? hasNumericValue(rawExcess) && parseStockNumber(rawExcess) > 0
+          ? parseStockNumber(rawExcess)
+          : totalIssued > yarnRequired
+          ? totalIssued - yarnRequired
+          : 0
+        : 0;
 
     const rawStock = r.total_stock_qty ?? r.totalStockQty;
     const totalStockQty = hasNumericValue(rawStock)
@@ -1225,9 +1228,12 @@ export function buildGreyYarnGroups(
       : Math.max(0, totalReceived - totalIssued);
 
     const rawBal = r.issued_balance ?? r.issuedBalance;
-    const issuedBalance = hasNumericValue(rawBal)
-      ? parseStockNumber(rawBal)
-      : Math.max(0, yarnRequired - totalIssued);
+    const issuedBalance =
+      yarnRequired > 0
+        ? hasNumericValue(rawBal)
+          ? Math.max(0, parseStockNumber(rawBal))
+          : Math.max(0, yarnRequired - totalIssued)
+        : 0;
 
     const parsedDate = parseInventoryDate(r.completion_date ?? r.completionDate);
 
@@ -1298,9 +1304,7 @@ export function buildGreyYarnGroups(
     let totalYarnRequired = 0;
     let totalNetReceived = 0;
     let totalNetIssued = 0;
-    let totalExcessIssued = 0;
     let totalStockQty = 0;
-    let totalIssuedBalance = 0;
     const spinnerSet = new Set<string>();
     const countSet = new Set<string>();
 
@@ -1316,11 +1320,31 @@ export function buildGreyYarnGroups(
       totalYarnRequired += it.yarnRequired;
       totalNetReceived += it.totalReceived;
       totalNetIssued += it.totalIssued;
-      totalExcessIssued += it.excessIssued;
       totalStockQty += it.totalStockQty;
-      totalIssuedBalance += it.issuedBalance;
       if (it.spinner && it.spinner !== '—') spinnerSet.add(it.spinner);
       if (it.physicalYarnCount && it.physicalYarnCount !== '—') countSet.add(it.physicalYarnCount);
+    }
+
+    // Order-level Excess Issued & Issue Balance must compare Order Totals
+    // so split booking rows (Req > 0, Issued = 0) and lot rows (Req = 0, Issued > 0)
+    // never create phantom excess or negative balance.
+    const totalExcessIssued =
+      totalYarnRequired > 0 && totalNetIssued > totalYarnRequired
+        ? totalNetIssued - totalYarnRequired
+        : 0;
+    const totalIssuedBalance =
+      totalYarnRequired > 0
+        ? Math.max(0, totalYarnRequired - totalNetIssued)
+        : 0;
+    if (totalStockQty === 0 && totalNetReceived > totalNetIssued) {
+      totalStockQty = totalNetReceived - totalNetIssued;
+    }
+
+    // If order overall is NOT in excess, clear misleading lot-level excess flags
+    if (totalExcessIssued === 0) {
+      for (const it of items) {
+        it.excessIssued = 0;
+      }
     }
 
     groups.push({
@@ -1896,11 +1920,14 @@ export function parseGreyYarnMatrix(
 
     const hasExcess =
       keyToIdx.excessIssued !== undefined && hasNumericValue(row[keyToIdx.excessIssued]);
-    const excessIssued = hasExcess
-      ? parseStockNumber(row[keyToIdx.excessIssued])
-      : totalIssued > yarnRequired && yarnRequired > 0
-      ? totalIssued - yarnRequired
-      : 0;
+    const excessIssued =
+      yarnRequired > 0
+        ? hasExcess
+          ? Math.max(0, parseStockNumber(row[keyToIdx.excessIssued]))
+          : totalIssued > yarnRequired
+          ? totalIssued - yarnRequired
+          : 0
+        : 0;
 
     const hasStock =
       keyToIdx.totalStockQty !== undefined && hasNumericValue(row[keyToIdx.totalStockQty]);
@@ -1910,9 +1937,12 @@ export function parseGreyYarnMatrix(
 
     const hasBalance =
       keyToIdx.issuedBalance !== undefined && hasNumericValue(row[keyToIdx.issuedBalance]);
-    const issuedBalance = hasBalance
-      ? parseStockNumber(row[keyToIdx.issuedBalance])
-      : Math.max(0, yarnRequired - totalIssued);
+    const issuedBalance =
+      yarnRequired > 0
+        ? hasBalance
+          ? Math.max(0, parseStockNumber(row[keyToIdx.issuedBalance]))
+          : Math.max(0, yarnRequired - totalIssued)
+        : 0;
 
     const hasDetailSignal =
       rawCount || rawLot || rawSpinner || bookingQty !== 0 || totalReceived !== 0 || totalIssued !== 0 || totalStockQty !== 0;

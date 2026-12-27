@@ -49,6 +49,7 @@ export function YarnAllocationExcelImportModal({
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [statusLabel, setStatusLabel] = useState('');
   const [result, setResult] = useState<{
     inserted: number;
     updated?: number;
@@ -62,6 +63,7 @@ export function YarnAllocationExcelImportModal({
     setResult(null);
     setError('');
     setProgress(0);
+    setStatusLabel('');
     setConfirmReplace(false);
     setImportMode('replace');
     setDragOver(false);
@@ -170,6 +172,27 @@ export function YarnAllocationExcelImportModal({
     }
   };
 
+  const postImportJson = async <T,>(payload: Record<string, unknown>, retries = 1): Promise<T> => {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await apiFetch<T>('/api/yarn-allocations/import', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : '';
+        const isTransient =
+          attempt < retries &&
+          (/502|503|504|network|failed to fetch|timeout/i.test(msg) || msg.includes('429'));
+        if (!isTransient) throw err;
+        await new Promise((r) => window.setTimeout(r, 900 * (attempt + 1)));
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Request failed.');
+  };
+
   const handleSubmit = async () => {
     if (!preview || preview.rows.length === 0) return;
     if (importMode === 'replace' && !confirmReplace) {
@@ -180,32 +203,140 @@ export function YarnAllocationExcelImportModal({
     setUploading(true);
     setError('');
     setResult(null);
-    setProgress(22);
-
-    const timer = window.setInterval(() => {
-      setProgress((p) => (p < 88 ? p + 7 : p));
-    }, 350);
+    setProgress(2);
+    setStatusLabel('Preparing chunked upload...');
 
     try {
-      const res = await apiFetch<{ inserted: number; updated?: number; replaced?: number }>(
-        '/api/yarn-allocations/import',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            mode: importMode,
-            rows: preview.rows,
-          }),
+      const init = await postImportJson<{
+        batchMarkerIso: string;
+        hasUpdatedAt: boolean;
+        hasIdCol: boolean;
+        chunkSize: number;
+        existingCount: number;
+        oldIds?: string[];
+      }>({
+        chunkMode: true,
+        action: 'init',
+        mode: importMode,
+      });
+
+      const allRows = preview.rows;
+      const totalRows = allRows.length;
+      const chunkSize = Math.max(100, Math.min(500, init.chunkSize || 500));
+      const totalBatches = Math.ceil(totalRows / chunkSize);
+
+      let totalInserted = 0;
+      let totalUpdated = 0;
+
+      for (let b = 0; b < totalBatches; b++) {
+        const start = b * chunkSize;
+        const slice = allRows.slice(start, start + chunkSize);
+        const processed = Math.min(start + slice.length, totalRows);
+        setStatusLabel(
+          `Uploading batch ${b + 1} / ${totalBatches} (${processed.toLocaleString('en-US')} / ${totalRows.toLocaleString('en-US')} rows)...`
+        );
+
+        const chunkRes = await postImportJson<{ inserted: number; updated: number }>({
+          chunkMode: true,
+          action: 'chunk',
+          mode: importMode,
+          batchMarkerIso: init.batchMarkerIso,
+          rows: slice,
+        });
+        totalInserted += chunkRes.inserted || 0;
+        totalUpdated += chunkRes.updated || 0;
+
+        // Upload phase takes 5% -> 88% of progress bar
+        const pct = Math.round(5 + ((b + 1) / totalBatches) * 83);
+        setProgress(Math.min(88, pct));
+      }
+
+      let totalReplaced = 0;
+      if (importMode === 'replace') {
+        if (init.hasUpdatedAt && init.hasIdCol) {
+          setStatusLabel('Verifying new dataset & removing previous rows...');
+          let done = false;
+          let safetyLoops = 0;
+          while (!done && safetyLoops < 200) {
+            safetyLoops++;
+            const finRes = await postImportJson<{
+              deleted: number;
+              remaining: number;
+              done: boolean;
+            }>({
+              chunkMode: true,
+              action: 'finalize_replace',
+              mode: 'replace',
+              batchMarkerIso: init.batchMarkerIso,
+              expectedInserted: totalInserted,
+              totalReplacedSoFar: totalReplaced,
+            });
+            totalReplaced += finRes.deleted || 0;
+            done = finRes.done;
+            if (!done) {
+              const denom = Math.max(1, totalReplaced + (finRes.remaining || 0));
+              setProgress(Math.min(99, 88 + Math.round((totalReplaced / denom) * 11)));
+              setStatusLabel(
+                `Clearing previous records (${(finRes.remaining || 0).toLocaleString('en-US')} remaining)...`
+              );
+            }
+          }
+        } else if (Array.isArray(init.oldIds) && init.oldIds.length > 0) {
+          const oldIds = init.oldIds;
+          const DEL_SLICE = 500;
+          const totalDelBatches = Math.ceil(oldIds.length / DEL_SLICE);
+          for (let d = 0; d < totalDelBatches; d++) {
+            const slice = oldIds.slice(d * DEL_SLICE, (d + 1) * DEL_SLICE);
+            const remainingAfterSlice = Math.max(0, oldIds.length - (d + 1) * DEL_SLICE);
+            const isLastSlice = d === totalDelBatches - 1;
+            setStatusLabel(
+              `Clearing previous records (${remainingAfterSlice.toLocaleString('en-US')} remaining)...`
+            );
+            const finRes = await postImportJson<{ deleted: number }>({
+              chunkMode: true,
+              action: 'finalize_replace',
+              mode: 'replace',
+              oldIdsSlice: slice,
+              remainingAfterSlice,
+              isLastSlice,
+              expectedInserted: totalInserted,
+              totalReplacedSoFar: totalReplaced,
+            });
+            totalReplaced += finRes.deleted || 0;
+            setProgress(Math.min(99, 88 + Math.round(((d + 1) / totalDelBatches) * 11)));
+          }
+        } else {
+          await postImportJson({
+            chunkMode: true,
+            action: 'finalize_replace',
+            mode: 'replace',
+            oldIdsSlice: [],
+            isLastSlice: true,
+            expectedInserted: totalInserted,
+            totalReplacedSoFar: 0,
+          });
         }
-      );
+      } else {
+        setStatusLabel('Finalizing merged dataset...');
+        await postImportJson({
+          chunkMode: true,
+          action: 'finalize_merge',
+          mode: 'merge',
+          totalInserted,
+          totalUpdated,
+        });
+      }
+
       setProgress(100);
-      setResult(res);
+      setStatusLabel('');
+      setResult({ inserted: totalInserted, updated: totalUpdated, replaced: totalReplaced });
       setConfirmReplace(false);
       onSuccess();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Excel upload failed.');
       setProgress(0);
+      setStatusLabel('');
     } finally {
-      window.clearInterval(timer);
       setUploading(false);
     }
   };
@@ -390,7 +521,8 @@ export function YarnAllocationExcelImportModal({
               <div className="flex items-center justify-between text-xs font-medium text-blue-800 dark:text-blue-300">
                 <span className="flex items-center gap-2">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Uploading {(preview?.rows.length ?? 0).toLocaleString('en-US')} grouped lines to database...
+                  {statusLabel ||
+                    `Uploading ${(preview?.rows.length ?? 0).toLocaleString('en-US')} grouped lines to database...`}
                 </span>
                 <span className="tabular-nums">{progress}%</span>
               </div>

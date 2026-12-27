@@ -462,8 +462,220 @@ yarnAllocationsRouter.get('/yarn-allocations/export', requireAuth, async (req, r
   }
 });
 
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+
+function mapYarnAllocImportRows(
+  rawRows: Array<Record<string, unknown>>,
+  safeCols: Set<string>,
+  hasCustomFields: boolean,
+  updatedAtIso: string
+): Array<{ key: string; orderNumber: string; payload: Record<string, unknown> }> {
+  const mappedRows: Array<{ key: string; orderNumber: string; payload: Record<string, unknown> }> = [];
+  for (const r of rawRows) {
+    const orderNumber = cleanText(r.order_number ?? r.order_no);
+    if (!orderNumber) continue;
+
+    const fabricsType = cleanText(r.fabrics_type);
+    const fabricShade = cleanText(r.fabric_shade ?? r.color);
+    const fabricGsm = cleanText(r.fabric_gsm);
+    const yarnRequired = cleanText(r.yarn_required);
+    const lotRef = cleanText(r.lot_ref);
+    const allocatedYarn = cleanText(r.allocated_yarn);
+    const lotNo = cleanText(r.lot_no);
+    const spinnersName = cleanText(r.spinners_name);
+    const allocationStatus = cleanText(r.allocation_status);
+    const yarnStockStatus = cleanText(r.yarn_stock_status);
+    const yarnDeliveryStatus = cleanText(r.yarn_delivery_status);
+    const proposedAllocationDate = cleanText(r.proposed_allocation_date);
+    const allocationDateRange = cleanText(r.allocation_date_range);
+    const allocationNo = cleanText(r.allocation_no);
+    const remarks = cleanText(r.remarks);
+    const reqDate = cleanText(r.actual_requisition_date) || null;
+    const buyer = cleanText(r.buyer) || null;
+
+    const rqQty = roundQty(parseAllocNumber(r.yarn_rq_qty));
+    const alcQty = roundQty(parseAllocNumber(r.allocated_qty));
+    const bal = computeLineBalance(rqQty, alcQty, r.balance);
+
+    const full: Record<string, unknown> = {
+      actual_requisition_date: reqDate,
+      actual_yarn_requisition_date: reqDate,
+      buyer,
+      buyer_name: buyer,
+      order_number: orderNumber,
+      order_no: orderNumber,
+      fabrics_type: fabricsType || null,
+      fab_type: fabricsType || null,
+      fabric_shade: fabricShade || null,
+      color: fabricShade || null,
+      colour: fabricShade || null,
+      fabric_gsm: fabricGsm || null,
+      gsm: fabricGsm || null,
+      yarn_required: yarnRequired || null,
+      lot_ref: lotRef || null,
+      allocated_yarn: allocatedYarn || null,
+      lot_no: lotNo || null,
+      lot_number: lotNo || null,
+      spinners_name: spinnersName || null,
+      spinner: spinnersName || null,
+      allocation_status: allocationStatus || null,
+      yarn_stock_status: yarnStockStatus || null,
+      yarn_delivery_status: yarnDeliveryStatus || null,
+      proposed_allocation_date: proposedAllocationDate || null,
+      allocation_date_range: allocationDateRange || null,
+      allocation_start_date_to_end_date: allocationDateRange || null,
+      allocation_no: allocationNo || null,
+      yarn_rq_qty: rqQty,
+      allocated_qty: alcQty,
+      balance: bal,
+      remarks: remarks || null,
+      updated_at: updatedAtIso,
+    };
+
+    const payload: Record<string, unknown> = {};
+    const overflow: Record<string, string> = {};
+    for (const [k, v] of Object.entries(full)) {
+      if (safeCols.has(k)) payload[k] = v;
+    }
+
+    // Preserve optional detail attributes inside custom_fields if column exists and dedicated column doesn't
+    if (hasCustomFields) {
+      if (!safeCols.has('fabric_shade') && !safeCols.has('color') && fabricShade) overflow.fabric_shade = fabricShade;
+      if (!safeCols.has('yarn_required') && yarnRequired) overflow.yarn_required = yarnRequired;
+      if (!safeCols.has('lot_ref') && lotRef) overflow.lot_ref = lotRef;
+      if (!safeCols.has('allocated_yarn') && allocatedYarn) overflow.allocated_yarn = allocatedYarn;
+      if (!safeCols.has('yarn_delivery_status') && yarnDeliveryStatus) overflow.yarn_delivery_status = yarnDeliveryStatus;
+      if (!safeCols.has('proposed_allocation_date') && proposedAllocationDate) overflow.proposed_allocation_date = proposedAllocationDate;
+      if (!safeCols.has('allocation_date_range') && !safeCols.has('allocation_start_date_to_end_date') && allocationDateRange) overflow.allocation_date_range = allocationDateRange;
+      if (!safeCols.has('allocation_no') && allocationNo) overflow.allocation_no = allocationNo;
+      if (!safeCols.has('remarks') && remarks) overflow.remarks = remarks;
+      if (Object.keys(overflow).length > 0) payload.custom_fields = overflow;
+    }
+
+    const key = buildYarnAllocMergeKey({
+      orderNumber,
+      fabricsType,
+      fabricShade,
+      fabricGsm,
+      allocatedYarn,
+      lotNo,
+      spinnersName,
+    });
+
+    mappedRows.push({ key, orderNumber, payload });
+  }
+  return mappedRows;
+}
+
+async function runYarnAllocMerge(
+  client: NonNullable<ReturnType<typeof supabaseManager.getClient>>,
+  inserter: Awaited<ReturnType<typeof createTableAutoIdInserter>>,
+  mappedRows: Array<{ key: string; orderNumber: string; payload: Record<string, unknown> }>,
+  safeCols: Set<string>,
+  filterByOrderNumbers: boolean
+): Promise<{ inserted: number; updated: number }> {
+  const keyCols = ['id'].concat(
+    Array.from(safeCols).filter((c) =>
+      [
+        'order_number',
+        'order_no',
+        'fabrics_type',
+        'fab_type',
+        'fabric_shade',
+        'color',
+        'colour',
+        'fabric_gsm',
+        'gsm',
+        'allocated_yarn',
+        'lot_no',
+        'lot_number',
+        'spinners_name',
+        'spinner',
+        'custom_fields',
+      ].includes(c)
+    )
+  );
+
+  let existing: Array<Record<string, unknown>> = [];
+  if (filterByOrderNumbers) {
+    const orderCol = safeCols.has('order_number') ? 'order_number' : 'order_no';
+    const orderNos = Array.from(new Set(mappedRows.map((m) => m.orderNumber).filter(Boolean)));
+    const SLICE = 100;
+    for (let i = 0; i < orderNos.length; i += SLICE) {
+      const slice = orderNos.slice(i, i + SLICE);
+      const { data, error } = await client
+        .from('yarn_allocations')
+        .select(keyCols.join(', '))
+        .in(orderCol, slice);
+      if (error) throw new Error(`Yarn Allocation merge lookup failed: ${error.message}`);
+      if (data) existing.push(...(data as unknown as Array<Record<string, unknown>>));
+    }
+  } else {
+    existing = await fetchAllTableRows(client, 'yarn_allocations', keyCols);
+  }
+
+  const existingQueues = new Map<string, string[]>();
+  for (const row of existing) {
+    if (row.id === undefined || row.id === null) continue;
+    const cf =
+      row.custom_fields && typeof row.custom_fields === 'object' && !Array.isArray(row.custom_fields)
+        ? (row.custom_fields as Record<string, unknown>)
+        : {};
+    const k = buildYarnAllocMergeKey({
+      orderNumber: cleanText(row.order_number ?? row.order_no),
+      fabricsType: cleanText(row.fabrics_type ?? row.fab_type),
+      fabricShade: cleanText(row.fabric_shade ?? row.color ?? row.colour ?? cf.fabric_shade),
+      fabricGsm: cleanText(row.fabric_gsm ?? row.gsm),
+      allocatedYarn: cleanText(row.allocated_yarn ?? cf.allocated_yarn),
+      lotNo: cleanText(row.lot_no ?? row.lot_number),
+      spinnersName: cleanText(row.spinners_name ?? row.spinner),
+    });
+    if (!k) continue;
+    const list = existingQueues.get(k);
+    if (list) list.push(String(row.id));
+    else existingQueues.set(k, [String(row.id)]);
+  }
+
+  const toUpdate: Array<{ id: string; payload: Record<string, unknown> }> = [];
+  const toInsert: Array<Record<string, unknown>> = [];
+  for (const item of mappedRows) {
+    const queue = existingQueues.get(item.key);
+    const matchId = queue && queue.length > 0 ? queue.shift() : undefined;
+    if (matchId) toUpdate.push({ id: matchId, payload: item.payload });
+    else toInsert.push(item.payload);
+  }
+
+  let updated = 0;
+  let inserted = 0;
+  const UPD_BATCH = 10;
+  for (let i = 0; i < toUpdate.length; i += UPD_BATCH) {
+    const batch = toUpdate.slice(i, i + UPD_BATCH);
+    const results = await Promise.all(
+      batch.map((u) => client.from('yarn_allocations').update(u.payload).eq('id', u.id))
+    );
+    for (const r of results) {
+      if (r.error) throw new Error(`Yarn Allocation merge update failed: ${r.error.message}`);
+      updated++;
+    }
+  }
+
+  const CHUNK = 200;
+  for (let i = 0; i < toInsert.length; i += CHUNK) {
+    const chunk = toInsert.slice(i, i + CHUNK);
+    const { error } = await inserter.insertBatch(chunk);
+    if (error) {
+      throw new Error(
+        `Yarn Allocation merge insert failed at batch ${Math.floor(i / CHUNK) + 1}: ${error.message}`
+      );
+    }
+    inserted += chunk.length;
+  }
+
+  return { inserted, updated };
+}
+
 // ============================================================================
-// POST /api/yarn-allocations/import (Admin-only, Replace or Merge Data)
+// POST /api/yarn-allocations/import (Admin-only, Stateless Chunked + Legacy)
 // ============================================================================
 yarnAllocationsRouter.post(
   '/yarn-allocations/import',
@@ -477,19 +689,8 @@ yarnAllocationsRouter.post(
       return;
     }
 
-    const rawRows = Array.isArray(req.body?.rows)
-      ? (req.body.rows as Array<Record<string, unknown>>)
-      : null;
     const mode: 'replace' | 'merge' = req.body?.mode === 'replace' ? 'replace' : 'merge';
-
-    if (!rawRows || rawRows.length === 0) {
-      res.status(400).json({ error: 'No rows provided for import.' });
-      return;
-    }
-    if (rawRows.length > 50_000) {
-      res.status(400).json({ error: 'Maximum 50,000 rows per import.' });
-      return;
-    }
+    const chunkMode = req.body?.chunkMode === true;
 
     const safeCols = new Set(
       await supabaseManager.discoverExistingColumns('yarn_allocations', [...CANDIDATE_DB_COLS])
@@ -501,102 +702,299 @@ yarnAllocationsRouter.post(
       return;
     }
     const hasIdCol = safeCols.has('id');
+    const hasUpdatedAt = safeCols.has('updated_at');
     const hasCustomFields = safeCols.has('custom_fields');
 
-    const mappedRows: Array<{ key: string; payload: Record<string, unknown> }> = [];
-    for (const r of rawRows) {
-      const orderNumber = cleanText(r.order_number ?? r.order_no);
-      if (!orderNumber) continue;
+    // ------------------------------------------------------------------------
+    // Stateless Chunked Protocol (Vercel 4.5 MB & Lambda Timeout Safe)
+    // ------------------------------------------------------------------------
+    if (chunkMode) {
+      const action = String(req.body?.action ?? '');
+      try {
+        if (action === 'init') {
+          const { count: existingCount, error: cntErr } = await client
+            .from('yarn_allocations')
+            .select(hasIdCol ? 'id' : '*', { count: 'exact', head: true });
+          if (cntErr) throw new Error(`Count check failed: ${cntErr.message}`);
 
-      const fabricsType = cleanText(r.fabrics_type);
-      const fabricShade = cleanText(r.fabric_shade ?? r.color);
-      const fabricGsm = cleanText(r.fabric_gsm);
-      const yarnRequired = cleanText(r.yarn_required);
-      const lotRef = cleanText(r.lot_ref);
-      const allocatedYarn = cleanText(r.allocated_yarn);
-      const lotNo = cleanText(r.lot_no);
-      const spinnersName = cleanText(r.spinners_name);
-      const allocationStatus = cleanText(r.allocation_status);
-      const yarnStockStatus = cleanText(r.yarn_stock_status);
-      const yarnDeliveryStatus = cleanText(r.yarn_delivery_status);
-      const proposedAllocationDate = cleanText(r.proposed_allocation_date);
-      const allocationDateRange = cleanText(r.allocation_date_range);
-      const allocationNo = cleanText(r.allocation_no);
-      const remarks = cleanText(r.remarks);
-      const reqDate = cleanText(r.actual_requisition_date) || null;
-      const buyer = cleanText(r.buyer) || null;
+          let markerMs = Date.now() + 2000;
+          if (hasUpdatedAt) {
+            const { data: latestRow } = await client
+              .from('yarn_allocations')
+              .select('updated_at')
+              .not('updated_at', 'is', null)
+              .order('updated_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            const rawLatest = (latestRow as Record<string, unknown> | null)?.updated_at;
+            const latestMs = rawLatest ? Date.parse(String(rawLatest)) : NaN;
+            if (Number.isFinite(latestMs) && latestMs + 2000 > markerMs) {
+              markerMs = latestMs + 2000;
+            }
+          }
+          const batchMarkerIso = new Date(markerMs).toISOString();
 
-      const rqQty = roundQty(parseAllocNumber(r.yarn_rq_qty));
-      const alcQty = roundQty(parseAllocNumber(r.allocated_qty));
-      const bal = computeLineBalance(rqQty, alcQty, r.balance);
+          let oldIds: string[] | undefined;
+          if (mode === 'replace' && !hasUpdatedAt && hasIdCol) {
+            const existing = await fetchAllTableRows(client, 'yarn_allocations', ['id']);
+            oldIds = existing
+              .map((row) => (row.id !== undefined && row.id !== null ? String(row.id) : ''))
+              .filter(Boolean);
+          }
 
-      const full: Record<string, unknown> = {
-        actual_requisition_date: reqDate,
-        actual_yarn_requisition_date: reqDate,
-        buyer,
-        buyer_name: buyer,
-        order_number: orderNumber,
-        order_no: orderNumber,
-        fabrics_type: fabricsType || null,
-        fab_type: fabricsType || null,
-        fabric_shade: fabricShade || null,
-        color: fabricShade || null,
-        colour: fabricShade || null,
-        fabric_gsm: fabricGsm || null,
-        gsm: fabricGsm || null,
-        yarn_required: yarnRequired || null,
-        lot_ref: lotRef || null,
-        allocated_yarn: allocatedYarn || null,
-        lot_no: lotNo || null,
-        lot_number: lotNo || null,
-        spinners_name: spinnersName || null,
-        spinner: spinnersName || null,
-        allocation_status: allocationStatus || null,
-        yarn_stock_status: yarnStockStatus || null,
-        yarn_delivery_status: yarnDeliveryStatus || null,
-        proposed_allocation_date: proposedAllocationDate || null,
-        allocation_date_range: allocationDateRange || null,
-        allocation_start_date_to_end_date: allocationDateRange || null,
-        allocation_no: allocationNo || null,
-        yarn_rq_qty: rqQty,
-        allocated_qty: alcQty,
-        balance: bal,
-        remarks: remarks || null,
-        updated_at: new Date().toISOString(),
-      };
+          res.json({
+            ok: true,
+            action: 'init',
+            batchMarkerIso,
+            hasUpdatedAt,
+            hasIdCol,
+            chunkSize: 500,
+            existingCount: existingCount ?? 0,
+            ...(oldIds ? { oldIds } : {}),
+          });
+          return;
+        }
 
-      const payload: Record<string, unknown> = {};
-      const overflow: Record<string, string> = {};
-      for (const [k, v] of Object.entries(full)) {
-        if (safeCols.has(k)) payload[k] = v;
+        if (action === 'chunk') {
+          const rawRows = Array.isArray(req.body?.rows)
+            ? (req.body.rows as Array<Record<string, unknown>>)
+            : null;
+          if (!rawRows || rawRows.length === 0) {
+            res.status(400).json({ error: 'Chunk contains no rows.' });
+            return;
+          }
+          if (rawRows.length > 1000) {
+            res.status(400).json({ error: 'Chunk size exceeds maximum (1,000 rows).' });
+            return;
+          }
+
+          const rawMarker = typeof req.body?.batchMarkerIso === 'string' ? req.body.batchMarkerIso.trim() : '';
+          if (mode === 'replace' && hasUpdatedAt && !ISO_TS_RE.test(rawMarker)) {
+            res.status(400).json({ error: 'Invalid batch marker timestamp.' });
+            return;
+          }
+          const updatedAtIso = mode === 'replace' && hasUpdatedAt ? rawMarker : new Date().toISOString();
+
+          const mappedRows = mapYarnAllocImportRows(rawRows, safeCols, hasCustomFields, updatedAtIso);
+          if (mappedRows.length === 0) {
+            res.json({ ok: true, action: 'chunk', inserted: 0, updated: 0 });
+            return;
+          }
+
+          const inserter = await createTableAutoIdInserter(client, 'yarn_allocations');
+
+          if (mode === 'replace') {
+            let inserted = 0;
+            const CHUNK = 200;
+            for (let i = 0; i < mappedRows.length; i += CHUNK) {
+              const slice = mappedRows.slice(i, i + CHUNK).map((m) => m.payload);
+              const { error } = await inserter.insertBatch(slice);
+              if (error) {
+                throw new Error(`Yarn Allocation chunk insert failed: ${error.message}`);
+              }
+              inserted += slice.length;
+            }
+            res.json({ ok: true, action: 'chunk', inserted, updated: 0 });
+            return;
+          }
+
+          if (hasIdCol) {
+            const { inserted, updated } = await runYarnAllocMerge(client, inserter, mappedRows, safeCols, true);
+            res.json({ ok: true, action: 'chunk', inserted, updated });
+            return;
+          }
+
+          let inserted = 0;
+          const CHUNK = 200;
+          for (let i = 0; i < mappedRows.length; i += CHUNK) {
+            const slice = mappedRows.slice(i, i + CHUNK).map((m) => m.payload);
+            const { error } = await inserter.insertBatch(slice);
+            if (error) throw new Error(`Yarn Allocation insert failed: ${error.message}`);
+            inserted += slice.length;
+          }
+          res.json({ ok: true, action: 'chunk', inserted, updated: 0 });
+          return;
+        }
+
+        if (action === 'finalize_replace') {
+          const expectedInserted = Math.max(0, Number(req.body?.expectedInserted) || 0);
+          const totalReplacedSoFar = Math.max(0, Number(req.body?.totalReplacedSoFar) || 0);
+          const rawMarker = typeof req.body?.batchMarkerIso === 'string' ? req.body.batchMarkerIso.trim() : '';
+
+          if (hasUpdatedAt && hasIdCol) {
+            if (!ISO_TS_RE.test(rawMarker)) {
+              res.status(400).json({ error: 'Invalid batch marker timestamp for finalize.' });
+              return;
+            }
+
+            // Safety gate: never delete old rows unless the newly inserted rows are verified in DB
+            if (expectedInserted > 0) {
+              const { count: newCount, error: verifyErr } = await client
+                .from('yarn_allocations')
+                .select('id', { count: 'exact', head: true })
+                .gte('updated_at', rawMarker);
+              if (verifyErr) {
+                throw new Error(`Verification count failed: ${verifyErr.message}`);
+              }
+              if ((newCount ?? 0) < expectedInserted) {
+                res.status(409).json({
+                  error: `Replacement aborted safely: verified ${newCount ?? 0} of ${expectedInserted} uploaded rows. Previous records were kept untouched.`,
+                });
+                return;
+              }
+            }
+
+            const oldFilter = `updated_at.lt.${rawMarker},updated_at.is.null`;
+            const { data: oldBatch, error: fetchOldErr } = await client
+              .from('yarn_allocations')
+              .select('id')
+              .or(oldFilter)
+              .limit(500);
+            if (fetchOldErr) {
+              throw new Error(`Failed loading old rows to remove: ${fetchOldErr.message}`);
+            }
+
+            const idsToDelete = ((oldBatch ?? []) as Array<{ id?: unknown }>)
+              .map((r) => (r.id !== undefined && r.id !== null ? String(r.id) : ''))
+              .filter(Boolean);
+
+            let deleted = 0;
+            const DEL_CHUNK = 100;
+            for (let i = 0; i < idsToDelete.length; i += DEL_CHUNK) {
+              const delSlice = idsToDelete.slice(i, i + DEL_CHUNK);
+              const { error: delErr } = await client
+                .from('yarn_allocations')
+                .delete()
+                .in('id', delSlice);
+              if (delErr) {
+                throw new Error(`Inserted new rows, but failed clearing old rows: ${delErr.message}`);
+              }
+              deleted += delSlice.length;
+            }
+
+            const { count: remainingRaw, error: remErr } = await client
+              .from('yarn_allocations')
+              .select('id', { count: 'exact', head: true })
+              .or(oldFilter);
+            if (remErr) {
+              throw new Error(`Failed checking remaining old rows: ${remErr.message}`);
+            }
+            const remaining = remainingRaw ?? 0;
+            const done = remaining === 0 || idsToDelete.length === 0;
+
+            if (done) {
+              supabaseManager.bumpTableVersion('yarn_allocations');
+              allocCache.clear();
+              await writeAuditLog({
+                actorUid: user.uid,
+                action: 'yarn_allocations.import_replace',
+                entity: 'yarn_allocations',
+                details: {
+                  mode: 'replace',
+                  inserted: expectedInserted,
+                  updated: 0,
+                  replaced: totalReplacedSoFar + deleted,
+                },
+              });
+            }
+
+            res.json({ ok: true, action: 'finalize_replace', deleted, remaining, done });
+            return;
+          }
+
+          // Fallback when table has no updated_at column: delete provided oldIdsSlice
+          const oldIdsSlice = Array.isArray(req.body?.oldIdsSlice)
+            ? (req.body.oldIdsSlice as unknown[]).map((id) => String(id)).filter(Boolean)
+            : [];
+          const isLastSlice = req.body?.isLastSlice !== false;
+          let deleted = 0;
+          if (hasIdCol && oldIdsSlice.length > 0) {
+            const DEL_CHUNK = 100;
+            for (let i = 0; i < oldIdsSlice.length; i += DEL_CHUNK) {
+              const delSlice = oldIdsSlice.slice(i, i + DEL_CHUNK);
+              const { error: delErr } = await client
+                .from('yarn_allocations')
+                .delete()
+                .in('id', delSlice);
+              if (delErr) {
+                throw new Error(`Inserted new rows, but failed clearing old rows: ${delErr.message}`);
+              }
+              deleted += delSlice.length;
+            }
+          }
+
+          if (isLastSlice) {
+            supabaseManager.bumpTableVersion('yarn_allocations');
+            allocCache.clear();
+            await writeAuditLog({
+              actorUid: user.uid,
+              action: 'yarn_allocations.import_replace',
+              entity: 'yarn_allocations',
+              details: {
+                mode: 'replace',
+                inserted: expectedInserted,
+                updated: 0,
+                replaced: totalReplacedSoFar + deleted,
+              },
+            });
+          }
+
+          res.json({
+            ok: true,
+            action: 'finalize_replace',
+            deleted,
+            remaining: isLastSlice ? 0 : Math.max(0, Number(req.body?.remainingAfterSlice) || 0),
+            done: isLastSlice,
+          });
+          return;
+        }
+
+        if (action === 'finalize_merge') {
+          const totalInserted = Math.max(0, Number(req.body?.totalInserted) || 0);
+          const totalUpdated = Math.max(0, Number(req.body?.totalUpdated) || 0);
+          supabaseManager.bumpTableVersion('yarn_allocations');
+          allocCache.clear();
+          await writeAuditLog({
+            actorUid: user.uid,
+            action: 'yarn_allocations.import_merge',
+            entity: 'yarn_allocations',
+            details: { mode: 'merge', inserted: totalInserted, updated: totalUpdated, replaced: 0 },
+          });
+          res.json({ ok: true, action: 'finalize_merge', done: true });
+          return;
+        }
+
+        res.status(400).json({ error: `Unsupported chunkMode action: ${action}` });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Yarn Allocation chunked import failed.',
+        });
       }
-
-      // Preserve optional detail attributes inside custom_fields if column exists and dedicated column doesn't
-      if (hasCustomFields) {
-        if (!safeCols.has('fabric_shade') && !safeCols.has('color') && fabricShade) overflow.fabric_shade = fabricShade;
-        if (!safeCols.has('yarn_required') && yarnRequired) overflow.yarn_required = yarnRequired;
-        if (!safeCols.has('lot_ref') && lotRef) overflow.lot_ref = lotRef;
-        if (!safeCols.has('allocated_yarn') && allocatedYarn) overflow.allocated_yarn = allocatedYarn;
-        if (!safeCols.has('yarn_delivery_status') && yarnDeliveryStatus) overflow.yarn_delivery_status = yarnDeliveryStatus;
-        if (!safeCols.has('proposed_allocation_date') && proposedAllocationDate) overflow.proposed_allocation_date = proposedAllocationDate;
-        if (!safeCols.has('allocation_date_range') && !safeCols.has('allocation_start_date_to_end_date') && allocationDateRange) overflow.allocation_date_range = allocationDateRange;
-        if (!safeCols.has('allocation_no') && allocationNo) overflow.allocation_no = allocationNo;
-        if (!safeCols.has('remarks') && remarks) overflow.remarks = remarks;
-        if (Object.keys(overflow).length > 0) payload.custom_fields = overflow;
-      }
-
-      const key = buildYarnAllocMergeKey({
-        orderNumber,
-        fabricsType,
-        fabricShade,
-        fabricGsm,
-        allocatedYarn,
-        lotNo,
-        spinnersName,
-      });
-
-      mappedRows.push({ key, payload });
+      return;
     }
+
+    // ------------------------------------------------------------------------
+    // Legacy Single-Shot Import (Backwards Compatibility)
+    // ------------------------------------------------------------------------
+    const rawRows = Array.isArray(req.body?.rows)
+      ? (req.body.rows as Array<Record<string, unknown>>)
+      : null;
+
+    if (!rawRows || rawRows.length === 0) {
+      res.status(400).json({ error: 'No rows provided for import.' });
+      return;
+    }
+    if (rawRows.length > 50_000) {
+      res.status(400).json({ error: 'Maximum 50,000 rows per import.' });
+      return;
+    }
+
+    const mappedRows = mapYarnAllocImportRows(
+      rawRows,
+      safeCols,
+      hasCustomFields,
+      new Date().toISOString()
+    );
 
     if (mappedRows.length === 0) {
       res.status(400).json({ error: 'No valid Yarn Allocation rows found to import.' });
@@ -645,83 +1043,9 @@ yarnAllocationsRouter.post(
           replaced = oldIds.length;
         }
       } else if (hasIdCol) {
-        // Queue-backed Merge Data upsert on exact 7-field deduplication key
-        const keyCols = ['id'].concat(
-          Array.from(safeCols).filter((c) =>
-            [
-              'order_number',
-              'order_no',
-              'fabrics_type',
-              'fab_type',
-              'fabric_shade',
-              'color',
-              'colour',
-              'fabric_gsm',
-              'gsm',
-              'allocated_yarn',
-              'lot_no',
-              'lot_number',
-              'spinners_name',
-              'spinner',
-              'custom_fields',
-            ].includes(c)
-          )
-        );
-        const existing = await fetchAllTableRows(client, 'yarn_allocations', keyCols);
-        const existingQueues = new Map<string, string[]>();
-        for (const row of existing) {
-          if (row.id === undefined || row.id === null) continue;
-          const cf =
-            row.custom_fields && typeof row.custom_fields === 'object' && !Array.isArray(row.custom_fields)
-              ? (row.custom_fields as Record<string, unknown>)
-              : {};
-          const k = buildYarnAllocMergeKey({
-            orderNumber: cleanText(row.order_number ?? row.order_no),
-            fabricsType: cleanText(row.fabrics_type ?? row.fab_type),
-            fabricShade: cleanText(row.fabric_shade ?? row.color ?? row.colour ?? cf.fabric_shade),
-            fabricGsm: cleanText(row.fabric_gsm ?? row.gsm),
-            allocatedYarn: cleanText(row.allocated_yarn ?? cf.allocated_yarn),
-            lotNo: cleanText(row.lot_no ?? row.lot_number),
-            spinnersName: cleanText(row.spinners_name ?? row.spinner),
-          });
-          if (!k) continue;
-          const list = existingQueues.get(k);
-          if (list) list.push(String(row.id));
-          else existingQueues.set(k, [String(row.id)]);
-        }
-
-        const toUpdate: Array<{ id: string; payload: Record<string, unknown> }> = [];
-        const toInsert: Array<Record<string, unknown>> = [];
-        for (const item of mappedRows) {
-          const queue = existingQueues.get(item.key);
-          const matchId = queue && queue.length > 0 ? queue.shift() : undefined;
-          if (matchId) toUpdate.push({ id: matchId, payload: item.payload });
-          else toInsert.push(item.payload);
-        }
-
-        const UPD_BATCH = 10;
-        for (let i = 0; i < toUpdate.length; i += UPD_BATCH) {
-          const batch = toUpdate.slice(i, i + UPD_BATCH);
-          const results = await Promise.all(
-            batch.map((u) => client.from('yarn_allocations').update(u.payload).eq('id', u.id))
-          );
-          for (const r of results) {
-            if (r.error) throw new Error(`Yarn Allocation merge update failed: ${r.error.message}`);
-            updated++;
-          }
-        }
-
-        const CHUNK = 200;
-        for (let i = 0; i < toInsert.length; i += CHUNK) {
-          const chunk = toInsert.slice(i, i + CHUNK);
-          const { error } = await inserter.insertBatch(chunk);
-          if (error) {
-            throw new Error(
-              `Yarn Allocation merge insert failed at batch ${Math.floor(i / CHUNK) + 1}: ${error.message}`
-            );
-          }
-          inserted += chunk.length;
-        }
+        const merged = await runYarnAllocMerge(client, inserter, mappedRows, safeCols, false);
+        inserted = merged.inserted;
+        updated = merged.updated;
       } else {
         const CHUNK = 200;
         for (let i = 0; i < mappedRows.length; i += CHUNK) {

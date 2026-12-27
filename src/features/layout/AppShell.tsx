@@ -393,7 +393,7 @@ export function AppShell({
             className="inline-flex items-center gap-1.5 rounded-md bg-blue-900 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 px-2.5 py-1.5 text-xs font-medium text-white transition-colors whitespace-nowrap"
           >
             <img
-              src="/src/assets/images/raihan_analyst_avatar_1798008637300.jpg"
+              src="/assets/aistudio/Gemini_Generated_Image_3bdb4c9e.jpeg"
               alt="Raihan AI"
               referrerPolicy="no-referrer"
               className="h-4 w-4 rounded-full object-cover"

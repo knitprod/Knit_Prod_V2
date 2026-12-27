@@ -186,6 +186,7 @@ function WorkspaceRouter({
     if (activeTab === 'raihan') {
       return (
         <RaihanView
+          activeTab={activeTab}
           messages={raihanMessages}
           onMessagesChange={setRaihanMessages}
         />
@@ -282,6 +283,7 @@ function WorkspaceRouter({
       <RaihanDrawer
         open={raihanOpen}
         onClose={() => setRaihanOpen(false)}
+        activeTab={activeTab}
         messages={raihanMessages}
         onMessagesChange={setRaihanMessages}
       />

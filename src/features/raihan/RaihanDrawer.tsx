@@ -6,11 +6,13 @@ import { RaihanChatPanel } from './RaihanChatPanel.tsx';
 export function RaihanDrawer({
   open,
   onClose,
+  activeTab,
   messages,
   onMessagesChange,
 }: {
   open: boolean;
   onClose: () => void;
+  activeTab?: string;
   messages: RaihanChatMessage[];
   onMessagesChange: React.Dispatch<React.SetStateAction<RaihanChatMessage[]>>;
 }) {
@@ -37,22 +39,22 @@ export function RaihanDrawer({
           expanded ? 'w-full max-w-4xl' : 'w-full max-w-lg'
         }`}
         onClick={(e) => e.stopPropagation()}
-        aria-label="Raihan AI Assistant"
+        aria-label="Raihan ERP Assistant"
       >
         <div className="h-14 shrink-0 px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1623] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <img
-              src="/src/assets/images/raihan_analyst_avatar_1798008637300.jpg"
-              alt="Raihan AI"
+              src="/assets/aistudio/Gemini_Generated_Image_3bdb4c9e.jpeg"
+              alt="Raihan"
               referrerPolicy="no-referrer"
               className="h-8 w-8 rounded-full object-cover border border-slate-200 dark:border-slate-700"
             />
             <div>
               <div className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
-                Raihan AI
+                Raihan
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-                Live ERP Analyst · Ctrl+J
+                Internal ERP Guide · Ctrl+J
               </div>
             </div>
           </div>
@@ -80,6 +82,7 @@ export function RaihanDrawer({
         <div className="flex-1 min-h-0">
           <RaihanChatPanel
             compact
+            activeTab={activeTab}
             messages={messages}
             onMessagesChange={onMessagesChange}
           />
