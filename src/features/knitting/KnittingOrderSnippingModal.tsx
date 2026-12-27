@@ -9,6 +9,7 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
+import { captureElementToCanvas } from '../../lib/captureSnapshot.ts';
 import type { KnittingStatusOrder } from '../../../shared/knittingStatusEngine.ts';
 import {
   ConditionBadge,
@@ -59,14 +60,7 @@ export function KnittingOrderSnippingModal({
 
   const renderCanvas = async () => {
     if (!captureRef.current) throw new Error('Preview card is not ready.');
-    const mod = await import('html2canvas');
-    const html2canvas = mod.default;
-    return html2canvas(captureRef.current, {
-      scale: 2,
-      backgroundColor: '#ffffff',
-      useCORS: true,
-      logging: false,
-    });
+    return captureElementToCanvas(captureRef.current, { backgroundColor: '#ffffff' });
   };
 
   const handleDownload = async () => {

@@ -3,8 +3,8 @@ import { QueryClient } from '@tanstack/react-query';
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 25 * 1000,
-      gcTime: 5 * 60 * 1000,
+      staleTime: 5 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
       refetchOnWindowFocus: false,
       retry: 1,
     },
@@ -12,6 +12,22 @@ export const queryClient = new QueryClient({
 });
 
 const etagCache = new Map<string, { etag: string; data: unknown }>();
+
+export const SYNC_ALL_EVENT = 'epyllion:sync-all';
+
+export interface SyncEventDetail {
+  force?: boolean;
+  tables?: string[];
+}
+
+export function emitSyncEvent(detail: SyncEventDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<SyncEventDetail>(SYNC_ALL_EVENT, { detail }));
+}
+
+export function clearEtagCache(): void {
+  etagCache.clear();
+}
 
 export function clearMemoryCaches(): void {
   etagCache.clear();

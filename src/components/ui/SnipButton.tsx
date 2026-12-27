@@ -1,5 +1,6 @@
 import { useState, type RefObject } from 'react';
 import { Camera, Check } from 'lucide-react';
+import { captureElementToCanvas } from '../../lib/captureSnapshot.ts';
 
 export function SnipButton({
   targetRef,
@@ -20,13 +21,9 @@ export function SnipButton({
     if (!el || capturing) return;
     setCapturing(true);
     try {
-      const { default: html2canvas } = await import('html2canvas');
       const isDark = document.documentElement.classList.contains('dark');
-      const canvas = await html2canvas(el, {
-        scale: 2,
+      const canvas = await captureElementToCanvas(el, {
         backgroundColor: isDark ? '#080c14' : '#f4f6f9',
-        useCORS: true,
-        logging: false,
       });
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, 'image/png')

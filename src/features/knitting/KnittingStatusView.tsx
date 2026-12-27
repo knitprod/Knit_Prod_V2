@@ -18,7 +18,7 @@ import type {
   RunningOrdersPayload,
 } from '../../../shared/knittingStatusEngine.ts';
 import { useAuth } from '../../hooks/useAuth.tsx';
-import { apiFetch } from '../../lib/api.ts';
+import { apiFetch, SYNC_ALL_EVENT, type SyncEventDetail } from '../../lib/api.ts';
 import { KnittingExcelImportModal } from './KnittingExcelImportModal.tsx';
 import { KnittingOrderDetailsModal } from './KnittingOrderDetailsModal.tsx';
 import { KnittingOrderFormModal } from './KnittingOrderFormModal.tsx';
@@ -256,6 +256,27 @@ export default function KnittingStatusView({
       void fetchPmc(false);
     }
   }, [activeSubTab, fetchPmc]);
+
+  useEffect(() => {
+    const onSync = (event: Event) => {
+      const detail = (event as CustomEvent<SyncEventDetail>).detail;
+      const shouldForce = Boolean(detail?.force);
+      const tables = detail?.tables ?? [];
+      if (
+        activeSubTab === 'running' &&
+        (shouldForce || tables.includes('knitting_orders') || tables.includes('textile_close_pmc'))
+      ) {
+        void fetchRunning(shouldForce);
+      } else if (
+        activeSubTab === 'pmc' &&
+        (shouldForce || tables.includes('textile_close_pmc') || tables.includes('knitting_orders'))
+      ) {
+        void fetchPmc(shouldForce);
+      }
+    };
+    window.addEventListener(SYNC_ALL_EVENT, onSync);
+    return () => window.removeEventListener(SYNC_ALL_EVENT, onSync);
+  }, [activeSubTab, fetchRunning, fetchPmc]);
 
   const activePermissions =
     activeSubTab === 'running' ? runPayload?.permissions : pmcPayload?.permissions;

@@ -20,7 +20,7 @@ import type {
   InventorySubTab,
 } from '../../../shared/inventoryEngine.ts';
 import { useAuth } from '../../hooks/useAuth.tsx';
-import { apiFetch } from '../../lib/api.ts';
+import { apiFetch, SYNC_ALL_EVENT, type SyncEventDetail } from '../../lib/api.ts';
 import { GreyFabricDetailsModal } from './GreyFabricDetailsModal.tsx';
 import { GreyFabricSnippingModal } from './GreyFabricSnippingModal.tsx';
 import { GreyFabricStockPanel } from './GreyFabricStockPanel.tsx';
@@ -300,6 +300,26 @@ export default function InventoryView({
   useEffect(() => {
     if (activeTab === 'yarn') void loadYarn(false);
   }, [activeTab, loadYarn]);
+
+  useEffect(() => {
+    const onSync = (event: Event) => {
+      const detail = (event as CustomEvent<SyncEventDetail>).detail;
+      const shouldForce = Boolean(detail?.force);
+      const tables = detail?.tables ?? [];
+      const inventoryChanged =
+        tables.includes('grey_stock_summary') ||
+        tables.includes('grey_yarn_stock') ||
+        tables.includes('knitting_orders') ||
+        tables.includes('textile_close_pmc');
+      if (activeTab === 'fabric' && (shouldForce || inventoryChanged)) {
+        void loadFabric(shouldForce);
+      } else if (activeTab === 'yarn' && (shouldForce || inventoryChanged)) {
+        void loadYarn(shouldForce);
+      }
+    };
+    window.addEventListener(SYNC_ALL_EVENT, onSync);
+    return () => window.removeEventListener(SYNC_ALL_EVENT, onSync);
+  }, [activeTab, loadFabric, loadYarn]);
 
   const handleSwitchTab = (next: InventorySubTab) => {
     setActiveTab(next);

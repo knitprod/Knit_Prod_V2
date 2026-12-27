@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Copy, Download, Eye, EyeOff, Loader2, X } from 'lucide-react';
+import { captureElementToCanvas } from '../../lib/captureSnapshot.ts';
 import { formatYarnNumber, type GreyYarnOrderGroup } from '../../../shared/inventoryEngine.ts';
 import { StatusTextBadge } from './inventoryUi.tsx';
 
@@ -41,14 +42,7 @@ export function GreyYarnSnippingModal({
 
   const renderCanvas = async () => {
     if (!captureRef.current) throw new Error('Snapshot card is not ready.');
-    const mod = await import('html2canvas');
-    const html2canvas = mod.default;
-    return html2canvas(captureRef.current, {
-      scale: 2,
-      backgroundColor: '#ffffff',
-      useCORS: true,
-      logging: false,
-    });
+    return captureElementToCanvas(captureRef.current, { backgroundColor: '#ffffff' });
   };
 
   const handleDownload = async () => {

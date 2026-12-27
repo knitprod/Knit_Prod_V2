@@ -33,7 +33,7 @@ import {
 } from '../../../shared/productionLedgerSchema.ts';
 import { useAuth } from '../../hooks/useAuth.tsx';
 import { useTableColumns } from '../../hooks/useTableColumns.ts';
-import { apiFetch } from '../../lib/api.ts';
+import { apiFetch, SYNC_ALL_EVENT, type SyncEventDetail } from '../../lib/api.ts';
 import { ProductionExcelImportModal } from './ProductionExcelImportModal.tsx';
 import { ProductionRecordModal } from './ProductionRecordModal.tsx';
 import { TableColumnCustomizer } from './TableColumnCustomizer.tsx';
@@ -147,6 +147,17 @@ export default function ProductionLedgerView({ initialUnit }: ProductionLedgerVi
 
   useEffect(() => {
     void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const onSync = (event: Event) => {
+      const detail = (event as CustomEvent<SyncEventDetail>).detail;
+      if (detail?.force || detail?.tables?.includes('production_ledger')) {
+        void loadData();
+      }
+    };
+    window.addEventListener(SYNC_ALL_EVENT, onSync);
+    return () => window.removeEventListener(SYNC_ALL_EVENT, onSync);
   }, [loadData]);
 
   const rows = data?.rows ?? [];

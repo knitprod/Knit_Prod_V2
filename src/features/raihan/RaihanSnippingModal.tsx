@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Camera, Check, Copy, Download, Loader2, X } from 'lucide-react';
+import { captureElementToCanvas } from '../../lib/captureSnapshot.ts';
 import type { RaihanChatMessage } from '../../../shared/types.ts';
 
 interface RaihanSnippingModalProps {
@@ -175,14 +176,7 @@ export function RaihanSnippingModal({ message, onClose }: RaihanSnippingModalPro
 
   const renderCanvas = async () => {
     if (!captureRef.current) throw new Error('Snapshot card is not ready.');
-    const mod = await import('html2canvas');
-    const html2canvas = mod.default;
-    return html2canvas(captureRef.current, {
-      scale: 2,
-      backgroundColor: '#ffffff',
-      useCORS: true,
-      logging: false,
-    });
+    return captureElementToCanvas(captureRef.current, { backgroundColor: '#ffffff' });
   };
 
   const handleDownload = async () => {

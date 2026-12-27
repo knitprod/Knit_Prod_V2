@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   Building2,
+  Check,
   ChevronDown,
   ChevronRight,
   ClipboardList,
@@ -15,6 +16,7 @@ import {
   Menu,
   Moon,
   Package,
+  RefreshCw,
   Search,
   Settings,
   Sun,
@@ -23,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.tsx';
+import type { SyncFeedbackState } from '../../hooks/useSyncVersions.ts';
 import type { ThemeMode } from '../../lib/preferences.ts';
 
 interface NavLeaf {
@@ -119,6 +122,10 @@ export function AppShell({
   onSelectTab,
   onOpenSearch,
   onOpenRaihan,
+  onSyncAll,
+  syncingAll = false,
+  syncCooldownSec = 0,
+  syncFeedback = 'idle',
   theme,
   onToggleTheme,
   children,
@@ -127,6 +134,10 @@ export function AppShell({
   onSelectTab: (id: string) => void;
   onOpenSearch: () => void;
   onOpenRaihan: () => void;
+  onSyncAll?: () => void;
+  syncingAll?: boolean;
+  syncCooldownSec?: number;
+  syncFeedback?: SyncFeedbackState;
   theme: ThemeMode;
   onToggleTheme: () => void;
   sidebarCollapsed?: boolean;
@@ -374,6 +385,48 @@ export function AppShell({
             />
             {health?.dbConnected ? 'Synced' : 'Standby'} · {clock}
           </span>
+
+          {onSyncAll && (
+            <button
+              type="button"
+              onClick={onSyncAll}
+              disabled={syncingAll || syncCooldownSec > 0}
+              aria-label="Sync all modules"
+              title={
+                syncingAll
+                  ? 'Refreshing live data...'
+                  : syncCooldownSec > 0
+                  ? `Recently synced — wait ${syncCooldownSec}s before syncing again`
+                  : 'Refresh live data across modules'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
+                syncFeedback === 'synced'
+                  ? 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                  : syncFeedback === 'error'
+                  ? 'border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-65'
+              }`}
+            >
+              {syncFeedback === 'synced' && !syncingAll ? (
+                <Check className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${syncingAll ? 'animate-spin' : ''}`}
+                />
+              )}
+              <span className="hidden sm:inline tabular-nums">
+                {syncingAll
+                  ? 'Syncing…'
+                  : syncFeedback === 'synced'
+                  ? 'Synced'
+                  : syncFeedback === 'error'
+                  ? 'Retry'
+                  : syncCooldownSec > 0
+                  ? `Sync (${syncCooldownSec}s)`
+                  : 'Sync All'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
